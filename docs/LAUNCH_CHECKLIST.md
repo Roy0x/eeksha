@@ -4,6 +4,14 @@ Release type: **public research preview**, not a production hosted dataset proce
 
 ## Release scope
 
+### Verification evidence (2026-11-30)
+
+- Windows Python 3.13: 65 unit tests passed, including synthetic annotation export, correction, ZIP reimport, coverage diagnostics and QA comparison. These are automated tests, not target-laptop interactive sign-off.
+- Fresh dependencies installed to an isolated temporary directory; all 65 tests passed with Python site packages disabled. The embedded interpreter has no `venv`, so a clean-checkout virtual-environment installation remains to be checked.
+- Windows synthetic CLI export and structural verifier passed: 10,440 points. The verifier checked LF-delimited PLY header, NPZ, QA and viewer artifacts; this is not an accuracy assessment.
+- Local Flask server started on `127.0.0.1:8022`; `/workspace` returned HTTP 200.
+- GitHub CI passed Python 3.11 and 3.13 on `daf0552`; rerun and review on the final release commit. Browser access was unavailable during this verification; desktop/mobile interaction, Canvas fallback and keyboard behavior remain unverified.
+
 - [x] Static public landing page source in `docs/index.html` with a synthetic, browser-only interactive 3D example.
 - [x] Local Python RGB-D processing and annotation workflow.
 - [x] Automated unit tests and synthetic export smoke job on Python 3.11/3.13.
