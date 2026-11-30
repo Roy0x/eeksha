@@ -45,6 +45,10 @@ button:disabled{opacity:.5;cursor:not-allowed}.action{display:inline-block;text-
 <p>One place to inspect input readiness, run calibrated 3D processing, and open review tools.</p></div><div class="notice">LOCAL ONLY · No cloud storage · No accuracy certification</div></div>
 <div class="layout"><div class="panel"><h2>01 / Import a scene</h2>
 <p>Upload aligned, distortion-corrected RGB, depth, semantic labels and recorded calibration.</p>
+<div class="notice">Already annotated a scene? Reimport its Eeksha ZIP with the exact original RGB and depth files. Source hashes must match.</div>
+<label for="annotation-zip">Existing annotation export · ZIP (optional)</label><input type="file" id="annotation-zip" accept=".zip,application/zip">
+<div class="buttons"><button type="button" class="secondary" id="import-annotation">Import labels from ZIP</button></div>
+<p class="hint" id="import-status">Imported labels and calibration stay in this browser session; source files are not changed.</p>
 <form id="scene-form">
 <label for="rgb">RGB image · PNG</label><input id="rgb" name="rgb" type="file" accept=".png,image/png" required>
 <label for="depth">Depth map · PNG</label><input id="depth" name="depth" type="file" accept=".png,image/png" required>
@@ -66,6 +70,7 @@ button:disabled{opacity:.5;cursor:not-allowed}.action{display:inline-block;text-
 <div class="tile"><div class="eyebrow">Input provenance</div><div id="provenance">Not processed</div><div class="small" id="source">No dataset selected</div></div>
 <div class="tile"><div class="eyebrow">Reported status</div><div id="qa">Awaiting input</div><div class="small">Structural QA, not ground truth</div></div></div>
 <div id="classes" class="hint" style="margin-top:13px">Class counts will appear after processing.</div>
+<div class="notice" id="coverage-details" style="margin-top:12px" hidden></div>
 <div class="buttons"><a id="download" hidden class="action" href="#">Download export ZIP</a></div>
 </div>
 <div class="panel"><h2>03 / Semantic 3D preview</h2>
@@ -73,7 +78,16 @@ button:disabled{opacity:.5;cursor:not-allowed}.action{display:inline-block;text-
 <iframe id="visual" class="frame" title="Interactive semantic point cloud" hidden sandbox="allow-scripts"></iframe>
 <p class="hint">Preview may downsample points. Export retains the full valid-depth cloud.</p>
 </div>
-<div class="panel"><h2>04 / Human labeling workflow</h2><div class="tools">
+<div class="panel"><h2>04 / Compare baseline and corrected QA</h2>
+<p>Compare exports of the exact same RGB/depth scene. Source hashes, calibration, and depth limits must match.</p>
+<form id="qa-compare-form">
+<label for="qa-before">Baseline Eeksha export · ZIP</label><input id="qa-before" name="before" type="file" accept=".zip,application/zip" required>
+<label for="qa-after">Corrected Eeksha export · ZIP</label><input id="qa-after" name="after" type="file" accept=".zip,application/zip" required>
+<div class="buttons"><button type="submit" id="qa-compare">Compare QA reports</button></div>
+</form>
+<div id="qa-comparison" class="notice" hidden aria-live="polite"></div>
+<p class="hint">Deltas do not prove label accuracy. Compare only the exact same scene.</p></div>
+<div class="panel"><h2>05 / Human labeling workflow</h2><div class="tools">
 <div class="tool"><strong>Polygon annotation</strong><p>Trace human-defined crop, soil and weed regions.</p><a href="/annotator">Open annotator →</a></div>
 <div class="tool"><strong>Brush correction</strong><p>Resume exported labels, correct pixels, and re-export.</p><a href="/correct">Open editor →</a></div>
 <div class="tool"><strong>Disagreement review</strong><p>Compare two independent annotation ZIPs.</p><a href="/review">Open review →</a></div>
@@ -84,12 +98,41 @@ button:disabled{opacity:.5;cursor:not-allowed}.action{display:inline-block;text-
 const $=id=>document.getElementById(id);
 let currentPreview=null;
 let convertedCalibration=null;
-$('calibration').addEventListener('change',()=>{convertedCalibration=null;$('cal-status').textContent='No calibration conversion in use.';});
+let importedLabels=null;
+function clearImportedLabels(){if(importedLabels){convertedCalibration=null;$('calibration').required=true;$('cal-status').textContent='Scene changed: select or reconvert matching calibration.';}importedLabels=null;$('labels').required=true;$('import-status').textContent='Select a matching Eeksha ZIP to import labels.';}
+$('rgb').addEventListener('change',clearImportedLabels);
+$('depth').addEventListener('change',clearImportedLabels);
+$('labels').addEventListener('change',()=>{if($('labels').files.length)clearImportedLabels();});
+$('calibration').addEventListener('change',()=>{convertedCalibration=null;$('calibration').required=true;$('cal-status').textContent='No calibration conversion in use.';});
 function sceneData(){
   const data=new FormData($('scene-form'));
+  if(importedLabels)data.set('labels',importedLabels,'labels.png');
   if(convertedCalibration)data.set('calibration',new Blob([JSON.stringify(convertedCalibration)],{type:'application/json'}),'calibration.json');
   return data;
 }
+$('import-annotation').addEventListener('click',async()=>{
+  const zip=$('annotation-zip').files[0],rgb=$('rgb').files[0],depth=$('depth').files[0];
+  if(!zip||!rgb||!depth){status('Select the annotation ZIP and its exact original RGB and depth images first.','error');return;}
+  $('import-annotation').disabled=true;
+  clearImportedLabels();convertedCalibration=null;
+  status('Checking annotation ZIP and matching source hashes…','loading');
+  try{
+    const data=new FormData();data.set('archive',zip);data.set('rgb',rgb);data.set('depth',depth);
+    const response=await fetch('/workspace/import-annotation',{method:'POST',body:data});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||'Import failed');
+    const decoded=atob(result.labels_png_base64);
+    const bytes=Uint8Array.from(decoded,c=>c.charCodeAt(0));
+    importedLabels=new Blob([bytes],{type:'image/png'});
+    convertedCalibration=result.calibration;
+    $('labels').required=false;
+    $('calibration').required=false;
+    $('cal-status').textContent='Using recorded calibration from verified annotation ZIP.';
+    $('import-status').textContent='Verified annotation import · '+result.review_status+'. Labels prepared for preflight and processing.';
+    status(result.warning+'. Click Check input readiness, then Process real scene.');
+  }catch(error){clearImportedLabels();status(error.message,'error');}
+  finally{$('import-annotation').disabled=false;}
+});
 $('convert').addEventListener('click',async()=>{
   const file=$('calibration').files[0];
   if(!file){status('Choose camera_intrinsics.json before converting.','error');return;}
@@ -112,7 +155,7 @@ $('rgb').addEventListener('change',()=>{
   else{$('image').hidden=true;$('image').removeAttribute('src');}
 });
 function status(message,kind=''){$('status').textContent=message;$('status').className=kind;}
-function reset(){$('points').textContent='—';$('coverage').textContent='—';$('qa').textContent='Awaiting input';$('classes').textContent='';$('download').hidden=true;$('visual').hidden=true;$('visual').removeAttribute('src');$('empty').hidden=false;}
+function reset(){$('coverage-details').hidden=true;$('coverage-details').textContent='';$('points').textContent='—';$('coverage').textContent='—';$('qa').textContent='Awaiting input';$('classes').textContent='';$('download').hidden=true;$('visual').hidden=true;$('visual').removeAttribute('src');$('empty').hidden=false;}
 async function checkReadiness(){
   const form=$('scene-form');
   if(!form.reportValidity())return;
@@ -140,12 +183,49 @@ async function processScene(payload,synthetic){
     $('source').textContent=q.synthetic_demo?'Not collected in a field':'Geometry and labels are not independently validated';
     $('qa').textContent=q.status||'Unknown';
     $('classes').textContent='Class counts: '+Object.entries(q.class_counts||{}).map(([name,count])=>name+' '+Number(count).toLocaleString()).join(' · ');
+    if(q.coverage_diagnostics){
+      const c=q.coverage_diagnostics;
+      const messages=[
+        'Labeled 3D points: '+c.labeled_valid_depth_points.toLocaleString()+' / '+c.valid_depth_pixels.toLocaleString()+
+          ' ('+(c.labeled_valid_depth_fraction*100).toFixed(1)+'%)',
+        'Unknown 3D points: '+c.unknown_valid_depth_points.toLocaleString(),
+        'Depth excluded: '+c.missing_or_nonpositive_depth_pixels.toLocaleString()+' nonpositive · '+
+          c.over_max_depth_pixels.toLocaleString()+' above limit · '+c.nonfinite_depth_pixels.toLocaleString()+' nonfinite',
+        'Review flags: '+(c.flags.length?c.flags.join(', '):'None at threshold')
+      ];
+      $('coverage-details').textContent=messages.join('\n');
+      $('coverage-details').style.whiteSpace='pre-line';
+      $('coverage-details').hidden=false;
+    }
+
     $('download').href='/download/'+encodeURIComponent(result.id);$('download').hidden=false;
     $('visual').src='/viewer/'+encodeURIComponent(result.id);$('visual').hidden=false;$('empty').hidden=true;
     status(synthetic?'Synthetic demonstration completed. Not field evidence.':'Processing completed. Structural quality only; verify labels and geometry independently.');
   }catch(error){status(error.message||'Unknown error','error');}
   finally{$('process').disabled=false;$('demo').disabled=false;}
 }
+$('qa-compare-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const button=$('qa-compare'),display=$('qa-comparison');
+  button.disabled=true;display.hidden=false;display.textContent='Comparing source hashes and quality reports…';
+  try{
+    const response=await fetch('/workspace/compare-qa',{method:'POST',body:new FormData(e.currentTarget)});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||'QA comparison failed');
+    const format=n=>n.toLocaleString(undefined,{maximumFractionDigits:2});
+    display.textContent=[
+      'Same source verified · labels changed: '+(result.source_labels_changed?'yes':'no'),
+      'Valid 3D points: '+format(result.points_before)+' → '+format(result.points_after),
+      'Labeled valid-depth points: '+format(result.labeled_valid_points_before)+' → '+format(result.labeled_valid_points_after),
+      'Labeled valid-depth coverage: '+format(100*result.labeled_valid_fraction_before)+'% → '+format(100*result.labeled_valid_fraction_after)+'%',
+      'Class deltas: '+Object.entries(result.class_deltas).map(([name,count])=>name+' '+(count>=0?'+':'')+format(count)).join(' · '),
+      'Review status: '+result.review_status_before+' → '+result.review_status_after,
+      result.warning
+    ].join('\n');
+    display.style.whiteSpace='pre-line';
+  }catch(error){display.textContent=error.message;display.style.whiteSpace='pre-line';}
+  finally{button.disabled=false;}
+});
 $('scene-form').addEventListener('submit',e=>{e.preventDefault();processScene(sceneData(),false);});
 $('demo').addEventListener('click',()=>{let data=new FormData();data.set('demo','true');processScene(data,true);});
 </script></body></html>'''
