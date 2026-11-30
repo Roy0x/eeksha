@@ -50,7 +50,8 @@ def process(rgb_path: Path, depth_path: Path, labels_path: Path, calibration_pat
     classes = labels[valid]
     output.mkdir(parents=True, exist_ok=True)
     ply_path = output / "semantic_cloud.ply"
-    with ply_path.open("w", encoding="ascii") as stream:
+    # PLY is a portable exchange artifact; keep its required header stable on Windows too.
+    with ply_path.open("w", encoding="ascii", newline="\n") as stream:
         stream.write("ply\nformat ascii 1.0\n")
         stream.write(f"element vertex {len(xyz)}\n")
         stream.write("property float x\nproperty float y\nproperty float z\n")

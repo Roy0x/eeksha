@@ -26,7 +26,7 @@ class PublicPreviewTests(unittest.TestCase):
         self.assertNotIn("fetch(", content)
         self.assertIn("SYNTHETIC DATA ONLY", content)
         self.assertIn("not AI segmentation", content)
-        self.assertIn("http://127.0.0.1:8012/workspace", content)
+        self.assertIn("http://127.0.0.1:8022/workspace", content)
 
 
 if __name__ == "__main__":
