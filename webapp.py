@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import base64
 import hashlib
 import json
@@ -18,6 +19,9 @@ from real_field_demo import convert_intrinsics
 from review import compare_exports, make_rgb_overlay
 from review_page import PAGE as REVIEW_PAGE
 from correction_page import PAGE as CORRECTION_PAGE
+from workspace_page import PAGE as WORKSPACE_PAGE
+from input_preflight import inspect_inputs
+from qa_compare import compare_qa
 from correction import apply_strokes, verify_source, load_exported_mask
 from correction_quality import summarize_correction
 from review import load_annotation
@@ -48,6 +52,102 @@ def build_run(folder: Path, synthetic: bool) -> tuple[dict, str, bytes]:
 @APP.get("/")
 def index():
     return render_template_string(PAGE)
+
+
+@APP.get("/workspace")
+def workspace():
+    """Unifies the existing local dataset workflows; no remote storage."""
+    return Response(WORKSPACE_PAGE, mimetype="text/html")
+
+
+@APP.post("/preflight")
+def preflight():
+    """Check source structure without processing or retaining uploaded files."""
+    fields = ("rgb", "depth", "labels", "calibration")
+    if any(key not in request.files or not request.files[key].filename for key in fields):
+        return {"error": "Upload RGB, depth, labels and calibration"}, 400
+    try:
+        payload = {key: request.files[key].read() for key in fields}
+        return inspect_inputs(payload["rgb"], payload["depth"], payload["labels"], payload["calibration"])
+    except ValueError as exc:
+        return {"error": str(exc), "ready": False}, 422
+
+
+@APP.post("/workspace/compare-qa")
+def workspace_compare_qa():
+    """Compare source-matched baseline and corrected Eeksha export ZIPs."""
+    if any(name not in request.files or not request.files[name].filename for name in ("before", "after")):
+        return {"error": "Select baseline and corrected Eeksha ZIPs"}, 400
+    try:
+        return compare_qa(request.files["before"].read(), request.files["after"].read())
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        return {"error": str(error)}, 422
+
+
+@APP.post("/workspace/import-annotation")
+def workspace_import_annotation():
+    """Import a verified Eeksha ZIP mask for the user's original RGB/depth files."""
+    if any(k not in request.files or not request.files[k].filename for k in ("archive", "rgb", "depth")):
+        return {"error": "Choose annotation ZIP and the exact original RGB and depth PNGs"}, 400
+    archive = request.files["archive"].read()
+    rgb = request.files["rgb"].read()
+    depth = request.files["depth"].read()
+    if not rgb or not depth or len(rgb) > 20 * 1024 * 1024 or len(depth) > 20 * 1024 * 1024:
+        return {"error": "RGB and depth files must be nonempty and each under 20 MB"}, 422
+    try:
+        labels, report = load_exported_mask(archive)
+        verify_source(rgb, report["sources"]["rgb"], "RGB")
+        verify_source(depth, report["sources"]["depth"], "Depth")
+        with Image.open(io.BytesIO(rgb)) as rgb_image:
+            if rgb_image.format != "PNG" or rgb_image.mode not in ("RGB", "RGBA"):
+                raise ValueError("Original RGB must be a PNG image")
+            if rgb_image.size != (labels.shape[1], labels.shape[0]):
+                raise ValueError("Imported labels do not match RGB dimensions")
+        with Image.open(io.BytesIO(depth)) as depth_image:
+            if depth_image.format != "PNG" or depth_image.size != (labels.shape[1], labels.shape[0]):
+                raise ValueError("Imported labels do not match depth PNG dimensions")
+        label_buf = io.BytesIO()
+        Image.fromarray(labels.astype(np.uint8), mode="L").save(label_buf, format="PNG")
+        calibration = report["calibration"]
+        if not all(k in calibration for k in ("fx", "fy", "cx", "cy", "depth_scale", "depth_type")):
+            raise ValueError("Dataset QA calibration is missing required fields")
+        # This is source-matched structural reimport, not annotation certification.
+        return {
+            "labels_png_base64": base64.b64encode(label_buf.getvalue()).decode("ascii"),
+            "calibration": calibration,
+            "review_status": report.get("annotation_review", "UNVERIFIED"),
+            "warning": "Source hashes verified; semantic correctness and geometry remain unverified",
+        }
+    except (ValueError, KeyError, TypeError, OSError, UnidentifiedImageError) as exc:
+        return {"error": str(exc)}, 422
+
+
+@APP.post("/calibration/convert")
+def calibration_convert():
+    """Normalize supported published RGB camera metadata without guessing values."""
+    upload = request.files.get("calibration")
+    if not upload or not upload.filename:
+        return {"error": "Select a source camera_intrinsics.json file"}, 400
+    raw = upload.read()
+    if not raw or len(raw) > 1024 * 1024:
+        return {"error": "Calibration JSON must be nonempty and at most 1 MB"}, 422
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "camera_intrinsics.json"
+            destination = Path(folder) / "calibration.json"
+            source.write_bytes(raw)
+            converted = convert_intrinsics(source, destination)
+            if not all(np.isfinite(converted[key]) for key in ("fx", "fy", "cx", "cy", "depth_scale")):
+                raise ValueError("Converted camera intrinsics contain nonfinite values")
+            if converted["fx"] <= 0 or converted["fy"] <= 0:
+                raise ValueError("Converted focal lengths must be positive")
+        return {
+            "calibration": converted,
+            "source_type": "SUPPORTED_MENDELEY_RGB_INTRINSICS",
+            "warning": "Converted from source metadata, not independently measured or geometry-validated",
+        }
+    except (ValueError, KeyError, TypeError, OverflowError, UnicodeError, json.JSONDecodeError, OSError) as exc:
+        return {"error": f"Cannot convert source calibration: {exc}"}, 422
 
 
 @APP.get("/annotator")
@@ -309,7 +409,7 @@ def download(token: str):
 PAGE = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Eeksha · Agricultural Spatial Data</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0c1214;color:#e9f1eb;font:15px system-ui,Segoe UI,sans-serif}header{border-bottom:1px solid #253930;padding:20px 28px;display:flex;justify-content:space-between;align-items:center}h1{margin:0;font-size:27px;letter-spacing:-1px}h1 span{color:#89e3a7}small{color:#93a79a}main{max-width:1450px;margin:auto;padding:22px;display:grid;grid-template-columns:350px 1fr;gap:18px}.panel{background:#14201d;border:1px solid #2b4438;border-radius:14px;padding:22px}h2{font-size:18px;margin:0 0 18px}label{display:block;color:#a7c2af;margin:14px 0 7px}input[type=file]{width:100%;border:1px dashed #426451;border-radius:8px;padding:10px;background:#101915;color:#cce4d4}button,.download{border:0;border-radius:8px;background:#8ae6ab;color:#0b2417;font-weight:800;padding:13px 16px;cursor:pointer;width:100%;display:block;text-align:center;text-decoration:none;margin-top:16px}button.secondary{background:#2b4938;color:#d4f1dd}iframe{width:100%;height:650px;border:0;border-radius:10px;background:#0c1417}.muted{color:#9cb2a6;line-height:1.6}.error{color:#ffad9d}#metrics{padding:12px 0;line-height:1.6}#result{display:none}@media(max-width:900px){main{grid-template-columns:1fr}iframe{height:510px}}</style></head><body>
-<header><h1>EEK<span>SHA</span> <small> / Agricultural Spatial Data</small></h1><small>LOCAL MVP · NOT A FIELD VALIDATION</small></header><main><section class="panel"><h2>01 / Input scene</h2><p class="muted">Use calibrated, aligned RGB-D imagery and class-ID masks. Files stay on your computer; this tool only listens on localhost.</p><a class="download" href="/annotator">Open human polygon annotator →</a><a class="download" href="/correct">Correct existing annotations →</a>
+<header><h1>EEK<span>SHA</span> <small> / Agricultural Spatial Data</small></h1><small>LOCAL MVP · NOT A FIELD VALIDATION</small></header><main><section class="panel"><h2>01 / Input scene</h2><p class="muted">Use calibrated, aligned RGB-D imagery and class-ID masks. Files stay on your computer; this tool only listens on localhost.</p><a class="download" href="/workspace">Open dataset workspace →</a><a class="download" href="/annotator">Open human polygon annotator →</a><a class="download" href="/correct">Correct existing annotations →</a>
 <form id="form"><label>RGB image (PNG)</label><input type="file" name="rgb" accept="image/png"><label>Depth image (PNG, numeric)</label><input type="file" name="depth" accept="image/png"><label>Class mask (PNG, 0–3)</label><input type="file" name="labels" accept="image/png"><label>Camera calibration (JSON)</label><input type="file" name="calibration" accept="application/json,.json"><button type="submit">Process real input</button></form>
 <button class="secondary" id="demo">Load synthetic example</button><hr style="border-color:#365447;margin-top:25px"><h2>WE3DS / Real dataset inspector</h2><p class="muted">Upload the matched RGB, refined depth (16-bit), and ground-truth masks. No calibration guesses; 3D export stays blocked.</p><form id="we3ds-form"><label>WE3DS RGB PNG</label><input name="rgb" type="file" accept="image/png" required><label>WE3DS depth_refined PNG</label><input name="depth" type="file" accept="image/png" required><label>WE3DS ground_truth PNG</label><input name="labels" type="file" accept="image/png" required><button type="submit">Inspect WE3DS sample</button></form><p id="message" class="muted">No scene processed yet.</p><div id="result"><h2>03 / Quality & export</h2><div id="metrics"></div><a class="download" id="download">Download dataset ZIP</a><p class="muted">Structural checks do not establish geometric accuracy or safe robot operation.</p></div></section>
 <section class="panel"><h2>02 / Semantic 3D viewer</h2><div id="blank" class="muted">Process a sample to inspect its reconstructed point cloud.</div><iframe id="viewer" title="3D point cloud viewer" hidden></iframe></section></main>
@@ -317,4 +417,4 @@ PAGE = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name=
 
 
 if __name__ == "__main__":
-    APP.run(host="127.0.0.1", port=8012, debug=False)
+    APP.run(host="127.0.0.1", port=int(os.environ.get("EEKSHA_PORT", "8022")), debug=False)

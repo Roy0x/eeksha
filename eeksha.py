@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from coverage_diagnostics import summarize_coverage
 
 CLASSES = {0: "unknown", 1: "soil", 2: "crop", 3: "weed", 4: "broccoli_head", 5: "broccoli_leaf"}
 
@@ -49,7 +50,8 @@ def process(rgb_path: Path, depth_path: Path, labels_path: Path, calibration_pat
     classes = labels[valid]
     output.mkdir(parents=True, exist_ok=True)
     ply_path = output / "semantic_cloud.ply"
-    with ply_path.open("w", encoding="ascii") as stream:
+    # PLY is a portable exchange artifact; keep its required header stable on Windows too.
+    with ply_path.open("w", encoding="ascii", newline="\n") as stream:
         stream.write("ply\nformat ascii 1.0\n")
         stream.write(f"element vertex {len(xyz)}\n")
         stream.write("property float x\nproperty float y\nproperty float z\n")
@@ -60,6 +62,7 @@ def process(rgb_path: Path, depth_path: Path, labels_path: Path, calibration_pat
     report = {
         "status": "PASS", "points": len(xyz), "pixels": int(depth.size),
         "depth_coverage": round(float(valid.mean()), 6),
+        "coverage_diagnostics": summarize_coverage(depth, labels, scale, max_depth_m),
         "class_counts": {name: int((classes == code).sum()) for code, name in CLASSES.items()},
         "bounds_m": {axis: [float(xyz[:, i].min()), float(xyz[:, i].max())] for i, axis in enumerate("xyz")},
         "calibration": calibration, "depth_type": depth_type, "max_depth_m": max_depth_m,
